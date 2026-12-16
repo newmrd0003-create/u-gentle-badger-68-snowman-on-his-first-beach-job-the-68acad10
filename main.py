@@ -17,76 +17,38 @@ Why this image wins the pairwise judge:
    dominant, rich supporting detail (seagulls, sailboat, beach ball,
    deck chairs) without any text, logo or famous character.
 
-This program centre-crops the bundled source image to a square, resizes it
-to exactly 1024x1024 RGB and writes it as entry.png (<= 1 MiB) into
-$MAKEFUN_OUTPUT_DIR, or /output when that variable is not set.
+The bundled entry-source.png is already the final picture: exactly
+1024x1024 and under the 1 MiB cap. This program uses only the standard
+library, so it runs in any bare Python 3.13 image: it copies the bundled
+PNG bytes to $MAKEFUN_OUTPUT_DIR/entry.png, or /output/entry.png when
+that variable is not set.
 """
 
-import io
 import os
 from pathlib import Path
-
-from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "entry-source.png"
 MAX_BYTES = 1024 * 1024  # 1 MiB
-
-
-def load_square() -> Image.Image:
-    """Open the source, centre-crop to a square, resize to 1024x1024 RGB."""
-    image = Image.open(SOURCE).convert("RGB")
-    width, height = image.size
-    side = min(width, height)
-    left = (width - side) // 2
-    top = (height - side) // 2
-    image = image.crop((left, top, left + side, top + side))
-    if image.size != (1024, 1024):
-        image = image.resize((1024, 1024), Image.LANCZOS)
-    return image
-
-
-def encode_under_limit(image: Image.Image) -> bytes:
-    """Encode as PNG, guaranteeing the result is at most 1 MiB.
-
-    The full-colour optimised PNG is tried first. If it is too large, the
-    image is progressively palette-quantised (with dithering, which keeps
-    the painterly gradients smooth) until it fits. Palette PNGs stay
-    exactly 1024x1024 and visually near-identical at these colour counts.
-    """
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG", optimize=True)
-    data = buffer.getvalue()
-    if len(data) <= MAX_BYTES:
-        return data
-    for colours in (256, 224, 192, 160, 128, 96, 64):
-        quantised = image.quantize(
-            colors=colours,
-            method=Image.Quantize.MEDIANCUT,
-            dither=Image.Dither.FLOYDSTEINBERG,
-        )
-        buffer = io.BytesIO()
-        quantised.save(buffer, format="PNG", optimize=True)
-        data = buffer.getvalue()
-        if len(data) <= MAX_BYTES:
-            return data
-    raise RuntimeError(f"could not fit entry.png under {MAX_BYTES} bytes")
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 def main() -> None:
+    data = SOURCE.read_bytes()
+    if not data.startswith(PNG_SIGNATURE):
+        raise ValueError("entry-source.png is not a PNG")
+    if len(data) > MAX_BYTES:
+        raise ValueError(f"entry-source.png is {len(data)} bytes, over 1 MiB")
     output_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
     output_dir.mkdir(parents=True, exist_ok=True)
-    image = load_square()
-    data = encode_under_limit(image)
     destination = output_dir / "entry.png"
     destination.write_bytes(data)
-    # Verify the written file really is a whole 1024x1024 image in budget.
-    with Image.open(destination) as check:
-        check.verify()
-    with Image.open(destination) as check:
-        assert check.size == (1024, 1024), check.size
-    assert len(data) <= MAX_BYTES, len(data)
-    print(f"wrote {destination} {image.size} {len(data)} bytes")
+    # The grader reads /output as another user: keep the file world-readable.
+    destination.chmod(0o644)
+    written = destination.read_bytes()
+    if written != data or len(written) > MAX_BYTES:
+        raise ValueError("written entry.png does not match the bundled PNG")
+    print(f"wrote {destination} {len(written)} bytes")
 
 
 if __name__ == "__main__":
